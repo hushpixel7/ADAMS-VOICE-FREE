@@ -78,13 +78,19 @@ export function PWAInstallButton() {
             ) : isInIframe ? (
               <ol className="mt-4 space-y-2 text-sm text-zinc-600 leading-relaxed">
                 <li>
-                  1. Click <strong className="text-zinc-950">Open in app</strong>{" "}
-                  in the top-right preview bar to open AdamVoice in its own browser
-                  tab.
+                  1. Browsers block app installation inside an embedded preview.
+                  Click <strong className="text-zinc-950">Publish</strong> in
+                  the top-right bar of AI Studio and open the published app link
+                  in a new tab.
                 </li>
                 <li>
-                  2. Click <strong className="text-zinc-950">Install App</strong>{" "}
-                  or the install icon in your browser&apos;s address bar.
+                  2. On that standalone tab, click{" "}
+                  <strong className="text-zinc-950">Install App</strong> or use
+                  Chrome&apos;s{" "}
+                  <strong className="text-zinc-950">
+                    ⋮ menu → Cast, save, and share → Install page as app
+                  </strong>
+                  .
                 </li>
               </ol>
             ) : (
@@ -95,8 +101,11 @@ export function PWAInstallButton() {
                   right side of your browser&apos;s address bar.
                 </li>
                 <li>
-                  2. Or open your browser menu and choose{" "}
-                  <strong className="text-zinc-950">Install AdamVoice</strong>.
+                  2. Or open Chrome&apos;s{" "}
+                  <strong className="text-zinc-950">
+                    ⋮ menu → Cast, save, and share → Install page as app
+                  </strong>
+                  .
                 </li>
               </ol>
             )}
