@@ -9,6 +9,8 @@ import {
 } from "lucide-react";
 import { AdamVoicePanel } from "./components/AdamVoicePanel.tsx";
 import { AudioPlayerBar } from "./components/AudioPlayerBar.tsx";
+import { OfflineIndicator } from "./components/OfflineIndicator.tsx";
+import { PWAInstallButton } from "./components/PWAInstallButton.tsx";
 import { StudioHeader } from "./components/StudioHeader.tsx";
 import { TakesHistory } from "./components/TakesHistory.tsx";
 import {
@@ -372,7 +374,7 @@ export default function App() {
       <StudioHeader onNewScript={handleNewScript} hasText={text.length > 0} />
 
       <main className="mx-auto w-full max-w-[1160px] flex-1 px-6 py-8">
-        <div className="mb-6 flex flex-col gap-1.5 sm:flex-row sm:items-end sm:justify-between">
+        <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 text-balance">
               Text to Speech with Adam
@@ -380,6 +382,9 @@ export default function App() {
             <p className="mt-1 text-sm text-zinc-500">
               Unlimited free speech generation · Automatic expressive tags · Instant WAV export
             </p>
+          </div>
+          <div className="shrink-0">
+            <PWAInstallButton />
           </div>
         </div>
 
@@ -591,6 +596,7 @@ export default function App() {
         onSeek={handleSeek}
         onChangePlaybackRate={setPlaybackRate}
       />
+      <OfflineIndicator />
     </div>
   );
 }
