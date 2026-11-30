@@ -1,0 +1,6 @@
+{
+  "name": "AdamVoice Studio",
+  "description": "Clean white text-to-speech studio featuring the Adam voice, automatic expressive audio tags, and unlimited free WAV generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
