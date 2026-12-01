@@ -1,3 +1,5 @@
+export const MAX_SCRIPT_WORDS = 10000;
+
 export type AdamStyleId = "narrator" | "conversational" | "dramatic" | "calm";
 
 export interface AdamStyleOption {
@@ -12,11 +14,10 @@ export interface AutoTagResponse {
   tagsApplied: string[];
 }
 
-export interface GenerateTtsResponse {
-  audioBase64: string;
-  mimeType: string;
-  appliedText: string;
-  detectedTags: string[];
+export interface GenerateTtsProgress {
+  stage: "auto-tagging" | "synthesizing";
+  completed: number;
+  total: number;
 }
 
 export interface GeneratedTake {
@@ -27,6 +28,7 @@ export interface GeneratedTake {
   tags: string[];
   audioUrl: string;
   durationSeconds: number;
+  wordCount: number;
   createdAt: number;
   waveform: number[];
 }

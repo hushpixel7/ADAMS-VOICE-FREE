@@ -18,13 +18,17 @@ import {
   EXPRESSIVE_TAGS,
   SAMPLE_SCRIPTS,
 } from "./constants/studio.ts";
-import type {
-  AdamStyleId,
-  AutoTagResponse,
-  GeneratedTake,
-  GenerateTtsResponse,
+import {
+  MAX_SCRIPT_WORDS,
+  type AdamStyleId,
+  type AutoTagResponse,
+  type GeneratedTake,
+  type GenerateTtsProgress,
 } from "./types.ts";
-import { analyzeAudioBlob, base64ToWavBlob } from "./utils/audio.ts";
+import {
+  buildWavFromChunks,
+  countWords,
+} from "./utils/audio.ts";
 
 const INITIAL_SCRIPT = SAMPLE_SCRIPTS[0].text;
 
@@ -34,6 +38,7 @@ export default function App() {
   const [autoTagOnGenerate, setAutoTagOnGenerate] = useState<boolean>(true);
   const [isTagging, setIsTagging] = useState<boolean>(false);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [progress, setProgress] = useState<GenerateTtsProgress | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lastTagSummary, setLastTagSummary] = useState<string | null>(null);
 
@@ -47,6 +52,7 @@ export default function App() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const createdUrlsRef = useRef<Set<string>>(new Set());
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const activeTake = useMemo(
     () => takes.find((item) => item.id === activeTakeId) ?? null,
@@ -54,8 +60,7 @@ export default function App() {
   );
 
   const stats = useMemo(() => {
-    const trimmed = text.trim();
-    const words = trimmed ? trimmed.split(/\s+/).length : 0;
+    const words = countWords(text);
     const chars = text.length;
     const tagMatches =
       text.match(
@@ -65,12 +70,14 @@ export default function App() {
       words,
       chars,
       tagCount: tagMatches.length,
+      overLimit: words > MAX_SCRIPT_WORDS,
     };
   }, [text]);
 
   useEffect(() => {
     const createdUrls = createdUrlsRef.current;
     return () => {
+      abortControllerRef.current?.abort();
       createdUrls.forEach((url) => URL.revokeObjectURL(url));
       createdUrls.clear();
     };
@@ -208,7 +215,7 @@ export default function App() {
   }, [text]);
 
   const handleAutoTag = useCallback(async () => {
-    if (!text.trim() || isTagging || isGenerating) return;
+    if (!text.trim() || stats.overLimit || isTagging || isGenerating) return;
     setErrorMessage(null);
     setIsTagging(true);
 
@@ -240,56 +247,161 @@ export default function App() {
     } finally {
       setIsTagging(false);
     }
-  }, [text, selectedStyle, isTagging, isGenerating]);
+  }, [text, stats.overLimit, selectedStyle, isTagging, isGenerating]);
+
+  const handleCancelGeneration = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsGenerating(false);
+    setProgress(null);
+  }, []);
 
   const handleGenerateSpeech = useCallback(async () => {
-    if (!text.trim() || isGenerating || isTagging) return;
+    if (!text.trim() || stats.overLimit || isGenerating || isTagging) return;
     setErrorMessage(null);
     setIsGenerating(true);
+    setProgress(null);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     try {
       const res = await fetch("/api/tts", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
         body: JSON.stringify({
           text: text.trim(),
           styleId: selectedStyle,
           autoTagBeforeGenerate: autoTagOnGenerate,
         }),
+        signal: controller.signal,
       });
 
-      const payload = (await res.json()) as GenerateTtsResponse & {
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(payload.error || "Speech generation failed.");
+      const contentType = res.headers.get("content-type") || "";
+      if (!res.ok && !contentType.includes("text/event-stream")) {
+        const errBody = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        throw new Error(errBody.error || "Speech generation failed.");
       }
 
-      if (payload.appliedText && payload.appliedText !== text.trim()) {
-        setText(payload.appliedText);
-        if (payload.detectedTags.length > 0) {
-          setLastTagSummary(
-            `Auto-tagged with ${payload.detectedTags.join(" ")}`
-          );
+      if (!res.body) {
+        throw new Error("Empty response stream from speech server.");
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      const chunkMap = new Map<number, string>();
+      let totalChunks = 0;
+      let appliedText = text.trim();
+      let detectedTags: string[] = [];
+
+      const processEventBlock = (block: string) => {
+        const lines = block.split("\n");
+        let eventName = "message";
+        const dataLines: string[] = [];
+
+        for (const line of lines) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+
+        if (dataLines.length === 0) return;
+        const parsed = JSON.parse(dataLines.join("\n")) as Record<
+          string,
+          unknown
+        >;
+
+        if (eventName === "progress") {
+          setProgress({
+            stage: parsed.stage as GenerateTtsProgress["stage"],
+            completed: Number(parsed.completed ?? 0),
+            total: Number(parsed.total ?? 1),
+          });
+        } else if (eventName === "tagged") {
+          const updated = String(parsed.appliedText ?? "");
+          if (updated) {
+            appliedText = updated;
+            setText(updated);
+          }
+        } else if (eventName === "chunk") {
+          const idx = Number(parsed.index ?? 0);
+          const total = Number(parsed.total ?? 1);
+          const b64 = String(parsed.audioBase64 ?? "");
+          totalChunks = total;
+          if (b64) {
+            chunkMap.set(idx, b64);
+          }
+        } else if (eventName === "done") {
+          appliedText = String(parsed.appliedText ?? appliedText);
+          detectedTags = Array.isArray(parsed.detectedTags)
+            ? (parsed.detectedTags as string[])
+            : [];
+          totalChunks = Number(parsed.totalChunks ?? chunkMap.size);
+        } else if (eventName === "error") {
+          throw new Error(String(parsed.error || "Speech generation failed."));
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let boundaryIndex = buffer.indexOf("\n\n");
+        while (boundaryIndex !== -1) {
+          const block = buffer.slice(0, boundaryIndex).trim();
+          buffer = buffer.slice(boundaryIndex + 2);
+          if (block) {
+            processEventBlock(block);
+          }
+          boundaryIndex = buffer.indexOf("\n\n");
         }
       }
 
-      const wavBlob = base64ToWavBlob(payload.audioBase64, payload.mimeType);
-      const audioUrl = URL.createObjectURL(wavBlob);
+      if (buffer.trim()) {
+        processEventBlock(buffer.trim());
+      }
+
+      const orderedChunks: string[] = [];
+      for (let i = 0; i < totalChunks; i++) {
+        const chunkData = chunkMap.get(i);
+        if (chunkData) orderedChunks.push(chunkData);
+      }
+
+      if (orderedChunks.length === 0) {
+        throw new Error("No audio chunks were returned. Please try again.");
+      }
+
+      if (appliedText !== text.trim() && detectedTags.length > 0) {
+        setLastTagSummary(`Auto-tagged with ${detectedTags.join(" ")}`);
+      }
+
+      const { blob, durationSeconds, waveform } =
+        buildWavFromChunks(orderedChunks);
+      const audioUrl = URL.createObjectURL(blob);
       createdUrlsRef.current.add(audioUrl);
 
-      const { durationSeconds, waveform } = await analyzeAudioBlob(wavBlob);
       const styleMeta =
         ADAM_STYLES.find((s) => s.id === selectedStyle) ?? ADAM_STYLES[0];
 
       const newTake: GeneratedTake = {
         id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        text: payload.appliedText || text.trim(),
+        text: appliedText,
         styleId: selectedStyle,
         styleLabel: styleMeta.label,
-        tags: payload.detectedTags,
+        tags: detectedTags,
         audioUrl,
         durationSeconds,
+        wordCount: countWords(appliedText),
         createdAt: Date.now(),
         waveform,
       };
@@ -306,14 +418,20 @@ export default function App() {
         await audio.play().catch(() => undefined);
       }
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
       setErrorMessage(
         err instanceof Error ? err.message : "Unable to generate speech."
       );
     } finally {
+      abortControllerRef.current = null;
       setIsGenerating(false);
+      setProgress(null);
     }
   }, [
     text,
+    stats.overLimit,
     selectedStyle,
     autoTagOnGenerate,
     isGenerating,
@@ -355,17 +473,23 @@ export default function App() {
     textareaRef.current?.focus();
   }, []);
 
-  const handleLoadSample = useCallback(
-    (sampleIndex = 0) => {
-      const sample = SAMPLE_SCRIPTS[sampleIndex] ?? SAMPLE_SCRIPTS[0];
-      setText(sample.text);
-      setSelectedStyle(sample.styleId);
-      setErrorMessage(null);
-      setLastTagSummary(null);
-      textareaRef.current?.focus();
-    },
-    []
-  );
+  const handleLoadSample = useCallback((sampleIndex = 0) => {
+    const sample = SAMPLE_SCRIPTS[sampleIndex] ?? SAMPLE_SCRIPTS[0];
+    setText(sample.text);
+    setSelectedStyle(sample.styleId);
+    setErrorMessage(null);
+    setLastTagSummary(null);
+    textareaRef.current?.focus();
+  }, []);
+
+  const generateButtonLabel = useMemo(() => {
+    if (!isGenerating) return "Generate Speech";
+    if (!progress || progress.total <= 1) return "Generating Adam...";
+    if (progress.stage === "auto-tagging") {
+      return `Auto-tagging ${progress.completed}/${progress.total}...`;
+    }
+    return `Generating ${progress.completed}/${progress.total}...`;
+  }, [isGenerating, progress]);
 
   return (
     <div className="flex min-h-screen flex-col bg-white text-zinc-950">
@@ -380,7 +504,7 @@ export default function App() {
               Text to Speech with Adam
             </h1>
             <p className="mt-1 text-sm text-zinc-500">
-              Unlimited free speech generation · Automatic expressive tags · Instant WAV export
+              Up to 10,000 words per generation · Unlimited free runs · Automatic expressive tags · WAV export
             </p>
           </div>
           <div className="shrink-0">
@@ -419,20 +543,22 @@ export default function App() {
             className="rounded-xl border border-zinc-200 bg-white"
           >
             {/* Auto Tags Toolbar */}
-            <div
-              id="auto-tags"
-              className="border-b border-zinc-200 px-5 py-4"
-            >
+            <div id="auto-tags" className="border-b border-zinc-200 px-5 py-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={handleAutoTag}
-                    disabled={!text.trim() || isTagging || isGenerating}
+                    disabled={
+                      !text.trim() || stats.overLimit || isTagging || isGenerating
+                    }
                     className="inline-flex items-center gap-2 rounded-lg border border-zinc-900 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
                   >
                     {isTagging ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      <Loader2
+                        className="h-3.5 w-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
                     ) : (
                       <Tags className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
@@ -446,7 +572,9 @@ export default function App() {
                       onChange={(e) => setAutoTagOnGenerate(e.target.checked)}
                       className="h-3.5 w-3.5 rounded border-zinc-300 accent-zinc-950"
                     />
-                    <span className="whitespace-nowrap">Auto-tag on generate</span>
+                    <span className="whitespace-nowrap">
+                      Auto-tag on generate
+                    </span>
                   </label>
                 </div>
 
@@ -506,9 +634,9 @@ export default function App() {
                     void handleGenerateSpeech();
                   }
                 }}
-                placeholder="Start typing or paste your script here... Click Auto-Tag Script to add natural breaths, pauses, and vocal emotion automatically."
-                rows={10}
-                className="min-h-[260px] w-full resize-y border-0 bg-transparent text-[15px] leading-relaxed text-zinc-950 placeholder:text-zinc-400 focus:outline-none"
+                placeholder="Start typing or paste up to 10,000 words here... Click Auto-Tag Script to add natural breaths, pauses, and vocal emotion automatically."
+                rows={11}
+                className="min-h-[280px] w-full resize-y border-0 bg-transparent text-[15px] leading-relaxed text-zinc-950 placeholder:text-zinc-400 focus:outline-none"
               />
 
               {/* Sample prompts row */}
@@ -531,34 +659,66 @@ export default function App() {
 
             {/* Generate Footer */}
             <div className="flex flex-wrap items-center justify-between gap-4 border-t border-zinc-200 bg-zinc-50/50 px-5 py-4 rounded-b-xl">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 font-mono tabular-nums">
-                <span>{stats.words} words</span>
-                <span aria-hidden="true">·</span>
-                <span>{stats.chars} chars</span>
-                <span aria-hidden="true">·</span>
-                <span>{stats.tagCount} tags</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-sans text-zinc-600">Unlimited free</span>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleGenerateSpeech}
-                disabled={!text.trim() || isGenerating || isTagging}
-                className="inline-flex items-center gap-2 rounded-lg bg-zinc-950 px-5 py-2.5 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
-              >
-                {isGenerating ? (
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums">
+                <span
+                  className={
+                    stats.overLimit ? "font-semibold text-red-600" : "text-zinc-600"
+                  }
+                >
+                  {stats.words.toLocaleString()} / {MAX_SCRIPT_WORDS.toLocaleString()} words
+                </span>
+                <span aria-hidden="true" className="text-zinc-400">
+                  ·
+                </span>
+                <span className="text-zinc-500">
+                  {stats.chars.toLocaleString()} chars
+                </span>
+                <span aria-hidden="true" className="text-zinc-400">
+                  ·
+                </span>
+                <span className="text-zinc-500">{stats.tagCount} tags</span>
+                {stats.overLimit && (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    <span>Generating Adam...</span>
-                  </>
-                ) : (
-                  <>
-                    <Volume2 className="h-4 w-4" aria-hidden="true" />
-                    <span>Generate Speech</span>
+                    <span aria-hidden="true" className="text-zinc-400">
+                      ·
+                    </span>
+                    <span className="font-sans font-medium text-red-600">
+                      Exceeds 10,000-word max per run
+                    </span>
                   </>
                 )}
-              </button>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {isGenerating && (
+                  <button
+                    type="button"
+                    onClick={handleCancelGeneration}
+                    className="rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Cancel
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleGenerateSpeech}
+                  disabled={
+                    !text.trim() || stats.overLimit || isGenerating || isTagging
+                  }
+                  className="inline-flex items-center gap-2 rounded-lg bg-zinc-950 px-5 py-2.5 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                >
+                  {isGenerating ? (
+                    <Loader2
+                      className="h-4 w-4 animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Volume2 className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  <span className="tabular-nums">{generateButtonLabel}</span>
+                </button>
+              </div>
             </div>
           </section>
 

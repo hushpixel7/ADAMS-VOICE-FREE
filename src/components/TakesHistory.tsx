@@ -1,6 +1,6 @@
 import { Download, FileAudio, Pause, Play, RotateCw, Trash2 } from "lucide-react";
 import type { GeneratedTake } from "../types.ts";
-import { downloadWavUrl, formatTime } from "../utils/audio.ts";
+import { downloadAudioUrl, formatTime } from "../utils/audio.ts";
 
 interface TakesHistoryProps {
   takes: GeneratedTake[];
@@ -93,6 +93,8 @@ export function TakesHistory({
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500 font-mono tabular-nums">
                       <span>{take.styleLabel}</span>
                       <span aria-hidden="true">·</span>
+                      <span>{take.wordCount.toLocaleString()} words</span>
+                      <span aria-hidden="true">·</span>
                       <span>{formatTime(take.durationSeconds)}</span>
                       {take.tags.length > 0 && (
                         <>
@@ -117,7 +119,7 @@ export function TakesHistory({
                   <button
                     type="button"
                     onClick={() =>
-                      downloadWavUrl(
+                      downloadAudioUrl(
                         take.audioUrl,
                         `adam-${take.styleId}-${take.id}.wav`
                       )

@@ -1,6 +1,6 @@
 import { Download, Pause, Play, Volume2 } from "lucide-react";
 import type { GeneratedTake } from "../types.ts";
-import { downloadWavUrl, formatTime } from "../utils/audio.ts";
+import { downloadAudioUrl, formatTime } from "../utils/audio.ts";
 
 interface AudioPlayerBarProps {
   take: GeneratedTake | null;
@@ -131,7 +131,7 @@ export function AudioPlayerBar({
           <button
             type="button"
             onClick={() =>
-              downloadWavUrl(take.audioUrl, `adam-${take.styleId}-${take.id}.wav`)
+              downloadAudioUrl(take.audioUrl, `adam-${take.styleId}-${take.id}.wav`)
             }
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-900 hover:bg-zinc-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
           >
